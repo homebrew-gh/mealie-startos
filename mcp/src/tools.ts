@@ -1972,8 +1972,8 @@ export function registerTools(server: McpServer) {
         body,
       })
       return json({
-        created: (r.createdItems ?? []).map(itemSummary),
-        updated: (r.updatedItems ?? []).map(itemSummary),
+        created: (r.createdItems ?? []).map((i: any) => itemSummary(i)),
+        updated: (r.updatedItems ?? []).map((i: any) => itemSummary(i)),
       })
     },
   )
@@ -2009,7 +2009,7 @@ export function registerTools(server: McpServer) {
         name: l.name,
         items: (l.listItems ?? [])
           .filter((i: any) => !i.checked)
-          .map(itemSummary),
+          .map((i: any) => itemSummary(i)),
       })
     },
   )
@@ -2070,7 +2070,7 @@ export function registerTools(server: McpServer) {
         skipped,
         items: (l.listItems ?? [])
           .filter((i: any) => !i.checked)
-          .map(itemSummary),
+          .map((i: any) => itemSummary(i)),
       })
     },
   )

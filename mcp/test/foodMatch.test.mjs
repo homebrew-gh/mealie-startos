@@ -7,6 +7,7 @@ import {
   isGoodFoodMatch,
   normalizeFoodKey,
   ownFoodTextForLine,
+  stripTrailingPrep,
 } from '../dist/foodMatch.js'
 
 test('normalizeFoodKey handles hyphens, plurals, and non-plural -us/-ss words', () => {
@@ -117,4 +118,15 @@ test('findDuplicateFoodGroups clusters exact normalized and qualifier variants w
     butterGroup?.foods.map((f) => f.name).sort(),
     ['butter', 'unsalted butter'],
   )
+})
+
+test('trailing prep words without a comma do not become part of the food', () => {
+  assert.equal(stripTrailingPrep('butter divided'), 'butter')
+  assert.equal(stripTrailingPrep('black beans drained and rinsed'), 'black beans')
+  assert.equal(stripTrailingPrep('divided'), 'divided')
+  assert.equal(stripTrailingPrep('butter'), 'butter')
+  assert.equal(extractCoreFood('4 tbsp butter divided'), 'butter')
+  assert.equal(extractCoreFood('1 onion finely chopped'), 'onion')
+  assert.ok(isGoodFoodMatch('4 tbsp butter divided', { name: 'butter' }))
+  assert.equal(ownFoodTextForLine('1 cup sugar divided', { name: 'sugar' }), undefined)
 })
