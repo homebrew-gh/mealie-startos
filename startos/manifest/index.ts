@@ -16,7 +16,7 @@ export const manifest = setupManifest({
   volumes: ['main', 'startos', 'mcp'],
   images: {
     mealie: {
-      source: { dockerTag: 'ghcr.io/mealie-recipes/mealie:v3.31.0' },
+      source: { dockerTag: 'ghcr.io/mealie-recipes/mealie:v3.32.0' },
       arch: ['x86_64', 'aarch64'],
     },
     // The AI connector: a small MCP server in ./mcp, built from source.
