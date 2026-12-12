@@ -16,6 +16,7 @@ import {
   findFoodInList,
   normalizeFoodKey,
   ownFoodTextForLine,
+  stripTrailingPrep,
 } from './foodMatch.js'
 
 export type Parser = 'openai' | 'nlp' | 'brute'
@@ -139,7 +140,21 @@ export async function toRecipeIngredients(parsed: ParsedLine[]) {
   const rematchedFoods: { input: string; parserFood: string; food: string }[] =
     []
   for (const p of parsed) {
-    let food = await foods.resolve(p.food)
+    // An unmatched food comes back with the parser's raw words, which can
+    // include trailing prep ("butter divided"); don't create a food with them.
+    let note = p.note ?? ''
+    let parserFood = p.food
+    if (p.food && !p.food.id && p.food.name) {
+      const name = stripTrailingPrep(p.food.name)
+      const dropped = p.food.name.trim().slice(name.length).trim()
+      if (dropped) {
+        parserFood = { ...p.food, name }
+        if (!note.toLowerCase().includes(dropped.toLowerCase())) {
+          note = note ? `${dropped}, ${note}` : dropped
+        }
+      }
+    }
+    let food = await foods.resolve(parserFood)
     // The parser fuzzy-matches to existing foods, so "simple syrup" can come
     // back as "maple syrup" or "peanut butter" as "butter". Validate against
     // the food's name/plural/aliases and head noun; if it fails, resolve or
@@ -157,7 +172,7 @@ export async function toRecipeIngredients(parsed: ParsedLine[]) {
       quantity: p.quantity ?? 0,
       unit: unit ? { id: unit.id, name: unit.name } : null,
       food: food ? { id: food.id, name: food.name } : null,
-      note: p.note ?? '',
+      note,
       originalText: p.input,
       display: '',
     })

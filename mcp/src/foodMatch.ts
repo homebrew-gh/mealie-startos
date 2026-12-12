@@ -46,6 +46,36 @@ const LEADING_PREP_WORDS = new Set([
 ])
 
 /**
+ * Trailing prep/state words that the ingredient parser leaves on a food name
+ * when no comma separates them ("1 cup butter divided" -> "butter divided").
+ */
+const TRAILING_PREP_WORDS = new Set([
+  'chopped', 'diced', 'minced', 'sliced', 'shredded', 'grated', 'crushed',
+  'peeled', 'cubed', 'halved', 'quartered', 'trimmed', 'rinsed', 'drained',
+  'melted', 'softened', 'beaten', 'divided', 'seeded', 'cored', 'julienned',
+  'toasted', 'pitted', 'deveined', 'optional', 'finely', 'roughly', 'thinly',
+  'coarsely', 'freshly',
+])
+
+/** Removes trailing prep words from a food phrase, always keeping at least one word. */
+export function stripTrailingPrep(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean)
+  let stripped = false
+  while (words.length > 1) {
+    const w = words[words.length - 1].toLowerCase().replace(/[^a-z]+$/, '')
+    if (TRAILING_PREP_WORDS.has(w)) {
+      words.pop()
+      stripped = true
+    } else if (stripped && (w === 'and' || w === 'or')) {
+      words.pop()
+    } else {
+      break
+    }
+  }
+  return words.join(' ')
+}
+
+/**
  * Qualifiers that do not change what food an ingredient is when matching against
  * an existing Mealie food with the same head noun (e.g. "unsalted butter" -> "butter",
  * "extra-virgin olive oil" -> "olive oil", "kosher salt" -> "salt").
@@ -161,7 +191,7 @@ export function extractCoreFood(
     }
     break
   }
-  t = words.join(' ').trim()
+  t = stripTrailingPrep(words.join(' '))
   if (!t || words.length > 5 || !/^[a-z][a-z' -]*$/.test(t)) return undefined
   return t
 }
