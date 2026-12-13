@@ -1815,13 +1815,13 @@ export function registerTools(server: McpServer) {
     {
       title: 'Get shopping list',
       description:
-        'Get the items on one shopping list, sorted by store section. Items without a section come last.',
+        'Get the items on one shopping list, sorted by store section. Items without a section come last. Returns every item, checked-off ones included (each has `checked`), unless includeChecked is false.',
       inputSchema: {
         listId: z.string(),
         includeChecked: z
           .boolean()
           .optional()
-          .describe('Include checked-off items (default false)'),
+          .describe('Include checked-off items (default true)'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -1844,8 +1844,10 @@ export function registerTools(server: McpServer) {
       const orderIndex = new Map<string, number>(
         sectionOrder.map((name: string, idx: number) => [name, idx]),
       )
-      const items = (l.listItems ?? [])
-        .filter((i: any) => includeChecked || !i.checked)
+      const all = l.listItems ?? []
+      const checkedCount = all.filter((i: any) => i.checked).length
+      const items = all
+        .filter((i: any) => includeChecked !== false || !i.checked)
         .map((i: any) => itemSummary(i, recipeNames))
         .sort((a: any, b: any) => {
           const oa = a.storeSection ? (orderIndex.get(a.storeSection) ?? 9999) : 10000
@@ -1860,6 +1862,8 @@ export function registerTools(server: McpServer) {
         id: l.id,
         name: l.name,
         sectionOrder: sectionOrder.length ? sectionOrder : undefined,
+        totalItems: all.length,
+        checkedItems: checkedCount,
         items,
       })
     },

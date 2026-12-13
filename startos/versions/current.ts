@@ -1,10 +1,10 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '3.33.0:0',
+  version: '3.33.0:1',
   releaseNotes: {
     en_US:
-      'Updates Mealie to v3.33.0. See https://github.com/mealie-recipes/mealie/releases/tag/v3.33.0 for what changed.',
+      'AI connector: get_shopping_list now returns checked-off items too (with a checked flag and totals), so a list that has all been ticked off no longer looks empty.',
   },
   migrations: {
     up: async ({ effects }) => {},
