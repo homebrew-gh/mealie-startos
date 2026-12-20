@@ -95,6 +95,26 @@ const HARMLESS_QUALIFIERS = new Set([
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/**
+ * Products whose name starts with a prep word, so the word is part of what you
+ * buy: a can of crushed tomatoes is not fresh tomatoes. Matched as whole words,
+ * singular or plural, anywhere in the line; the core food runs from the product
+ * to the next comma ("crushed red pepper flakes"). "Fresh" before it opts out.
+ */
+const PREP_NAMED_PRODUCTS = [
+  'crushed tomato', 'diced tomato', 'whole peeled tomato', 'peeled tomato',
+  'stewed tomato', 'crushed pineapple', 'crushed red pepper', 'shredded coconut',
+]
+
+const PREP_NAMED_PRODUCT_RE = new RegExp(
+  `(?:^|[^a-z])(${PREP_NAMED_PRODUCTS.map((p) => {
+    const words = p.split(' ')
+    const last = words.pop()!
+    const lastRe = last.endsWith('o') ? `${last}(?:es)?` : `${last}s?`
+    return [...words.map(escapeRe), lastRe].join(' +')
+  }).join('|')})(?![a-z])`,
+)
+
 /** Conservative English singularizer for food words (keeps hummus, asparagus, swiss, etc.). */
 export function singularWord(w: string): string {
   if (w.length <= 3) return w
@@ -148,6 +168,21 @@ export function extractCoreFood(
   let t = input.trim().toLowerCase()
   if (!t) return undefined
   t = t.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+  // A product named with a prep word ("crushed tomatoes") is the food, even
+  // when the parser put the prep word in the note.
+  const dashless = t.replace(/[-–—]/g, ' ')
+  const product = dashless.match(PREP_NAMED_PRODUCT_RE)
+  if (product) {
+    const from = product.index! + product[0].length - product[1].length
+    const rest = dashless.slice(from).split(/[,;]/)[0].replace(/\s+/g, ' ')
+    const core = stripTrailingPrep(rest.trim())
+    if (
+      !/\bfresh\b/.test(dashless.slice(0, from)) &&
+      /^[a-z][a-z' -]*$/.test(core) &&
+      core.split(' ').length <= 6
+    )
+      return core
+  }
   const normNote = note?.trim().toLowerCase() ?? ''
   if (normNote && t.includes(normNote)) {
     // Only strip the note when it isn't the entire line.
