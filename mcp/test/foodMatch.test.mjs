@@ -130,3 +130,22 @@ test('trailing prep words without a comma do not become part of the food', () =>
   assert.ok(isGoodFoodMatch('4 tbsp butter divided', { name: 'butter' }))
   assert.equal(ownFoodTextForLine('1 cup sugar divided', { name: 'sugar' }), undefined)
 })
+
+test('products named with a prep word keep it ("crushed tomatoes" is not "tomato")', () => {
+  const tomato = { name: 'tomato', pluralName: 'tomatoes' }
+  assert.equal(extractCoreFood('1 (28 oz) can crushed tomatoes'), 'crushed tomatoes')
+  // The AI parser can put the prep word in the note; it still counts.
+  assert.equal(extractCoreFood('1 cup crushed tomatoes', 'crushed'), 'crushed tomatoes')
+  assert.equal(extractCoreFood('1 tsp crushed red pepper flakes'), 'crushed red pepper flakes')
+  assert.equal(extractCoreFood('1 can whole peeled tomatoes'), 'whole peeled tomatoes')
+  assert.equal(isGoodFoodMatch('1 can crushed tomatoes', tomato), false)
+  assert.equal(ownFoodTextForLine('1 cup crushed tomatoes', tomato, 'crushed'), 'crushed tomatoes')
+  assert.equal(
+    isGoodFoodMatch('1 can crushed tomatoes', { name: 'crushed tomatoes' }),
+    true,
+  )
+  // Fresh tomatoes prepped in the recipe still match tomato.
+  assert.equal(isGoodFoodMatch('2 tomatoes, diced', tomato, 'diced'), true)
+  assert.equal(isGoodFoodMatch('2 fresh diced tomatoes', tomato), true)
+  assert.equal(isGoodFoodMatch('3 cloves garlic, crushed', { name: 'garlic' }, 'crushed'), true)
+})

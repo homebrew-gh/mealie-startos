@@ -1143,6 +1143,70 @@ export function registerTools(server: McpServer) {
   )
 
   server.registerTool(
+    'set_ingredient_food',
+    {
+      title: "Set an ingredient's food",
+      description:
+        "Link recipe ingredients to the food you name, without the ingredient parser. Use it when parsing keeps linking a line to the wrong food (\"crushed tomatoes\" linked to \"tomato\"). Quantity, unit and wording stay as they are. Foods that don't exist yet are created; set their store section with set_food_store_section.",
+      inputSchema: {
+        slug: z.string(),
+        changes: z
+          .array(
+            z.object({
+              index: z
+                .number()
+                .int()
+                .min(0)
+                .describe("0-based ingredient index, as in get_recipe's ingredients"),
+              food: z.string().min(1).describe('Food name or id'),
+            }),
+          )
+          .min(1),
+      },
+    },
+    async ({ slug, changes }) => {
+      const recipe = await mealie<any>('GET', `/recipes/${encodeURIComponent(slug)}`)
+      const current: any[] = recipe.recipeIngredient ?? []
+      const bad = changes.filter((c) => c.index >= current.length)
+      if (bad.length) {
+        throw new Error(
+          `No ingredient at index ${bad.map((c) => c.index).join(', ')} (recipe has ${current.length} ingredients)`,
+        )
+      }
+      // A plain-text line keeps all its words in the note, so adding a food
+      // to it would show the food twice. Parse it first.
+      const unparsed = changes.filter((c) => !current[c.index].food?.id)
+      if (unparsed.length) {
+        throw new Error(
+          `Ingredient ${unparsed.map((c) => c.index).join(', ')} is not parsed yet; run parse_recipe_ingredients first, then set its food`,
+        )
+      }
+      const next = [...current]
+      const changed: { index: number; from?: string; to: string }[] = []
+      const createdFoods: string[] = []
+      for (const c of changes) {
+        const { food, created } = await findOrCreateFood(c.food.trim())
+        if (created) createdFoods.push(food.name)
+        const ing = next[c.index]
+        next[c.index] = {
+          ...ing,
+          food: { id: food.id, name: food.name },
+          display: '',
+        }
+        changed.push({ index: c.index, from: ing.food?.name, to: food.name })
+      }
+      const saved = await mealie<any>('PATCH', `/recipes/${encodeURIComponent(slug)}`, {
+        body: { recipeIngredient: next },
+      })
+      return json({
+        changed,
+        createdFoods: createdFoods.length ? createdFoods : undefined,
+        recipe: await recipeWithLinks(saved),
+      })
+    },
+  )
+
+  server.registerTool(
     'parse_recipe_ingredients',
     {
       title: "Parse a recipe's ingredients",
