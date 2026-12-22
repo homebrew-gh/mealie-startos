@@ -383,3 +383,41 @@ export function findDuplicateFoodGroups<T extends FoodLike>(
 
   return results.sort((a, b) => a.key.localeCompare(b.key))
 }
+
+/**
+ * The words of an ingredient's old food name that its new food name lacks
+ * ("frozen strawberries" -> "strawberry" loses "frozen"), minus any already in
+ * the note. Mealie builds an ingredient's text from quantity, unit, food and
+ * note, so these words would vanish from the line unless kept in the note.
+ */
+export function wordsLostWithFood(
+  oldFoodName: string | null | undefined,
+  newFood: FoodLike,
+  note?: string | null,
+): string {
+  const words = (s: string | null | undefined) =>
+    (s ?? '')
+      .toLowerCase()
+      .split(/[^a-z']+/)
+      .filter(Boolean)
+      .map(singularWord)
+  const kept = new Set([
+    ...words(newFood.name),
+    ...words(newFood.pluralName),
+    ...(newFood.aliases ?? []).flatMap((a) => words(a?.name)),
+    ...words(note),
+  ])
+  const lost: string[] = []
+  for (const raw of (oldFoodName ?? '').trim().split(/\s+/).filter(Boolean)) {
+    const parts = raw.split('-')
+    const missing = parts.filter((p) => {
+      const w = words(p)
+      return w.length > 0 && !w.every((x) => kept.has(x))
+    })
+    if (!missing.length) continue
+    // Keep a hyphenated word whole unless only some of it is lost
+    // ("whole-milk" -> "milk" keeps "whole").
+    lost.push(missing.length === parts.length ? raw : missing.join('-'))
+  }
+  return lost.join(' ')
+}
