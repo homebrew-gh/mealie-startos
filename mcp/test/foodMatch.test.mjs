@@ -8,6 +8,7 @@ import {
   normalizeFoodKey,
   ownFoodTextForLine,
   stripTrailingPrep,
+  wordsLostWithFood,
 } from '../dist/foodMatch.js'
 
 test('normalizeFoodKey handles hyphens, plurals, and non-plural -us/-ss words', () => {
@@ -148,4 +149,15 @@ test('products named with a prep word keep it ("crushed tomatoes" is not "tomato
   assert.equal(isGoodFoodMatch('2 tomatoes, diced', tomato, 'diced'), true)
   assert.equal(isGoodFoodMatch('2 fresh diced tomatoes', tomato), true)
   assert.equal(isGoodFoodMatch('3 cloves garlic, crushed', { name: 'garlic' }, 'crushed'), true)
+})
+
+test('wordsLostWithFood keeps words the new food name drops', () => {
+  const strawberry = { name: 'strawberry', pluralName: 'strawberries' }
+  assert.equal(wordsLostWithFood('frozen strawberries', strawberry), 'frozen')
+  assert.equal(wordsLostWithFood('whole milk', { name: 'milk' }), 'whole')
+  assert.equal(wordsLostWithFood('whole-milk', { name: 'milk' }), 'whole')
+  assert.equal(wordsLostWithFood('baby spinach', { name: 'spinach' }), 'baby')
+  assert.equal(wordsLostWithFood('tomato', { name: 'crushed tomatoes' }), '')
+  assert.equal(wordsLostWithFood('frozen strawberries', strawberry, 'frozen, thawed'), '')
+  assert.equal(wordsLostWithFood('Strawberries', strawberry), '')
 })

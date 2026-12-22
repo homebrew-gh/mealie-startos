@@ -17,6 +17,7 @@ import {
   findFoodInList,
   isGoodFoodMatch,
   normalizeFoodKey,
+  wordsLostWithFood,
 } from './foodMatch.js'
 import {
   RECIPE_UPDATE_SUBJECT,
@@ -1147,7 +1148,7 @@ export function registerTools(server: McpServer) {
     {
       title: "Set an ingredient's food",
       description:
-        "Link recipe ingredients to the food you name, without the ingredient parser. Use it when parsing keeps linking a line to the wrong food (\"crushed tomatoes\" linked to \"tomato\"). Quantity, unit and wording stay as they are. Foods that don't exist yet are created; set their store section with set_food_store_section.",
+        "Link recipe ingredients to the food you name, without the ingredient parser. Use it when parsing keeps linking a line to the wrong food (\"crushed tomatoes\" linked to \"tomato\"). Quantity, unit and note stay as they are. Mealie writes an ingredient's text from quantity, unit, food and note, so words of the old food name that the new food lacks (\"frozen\" when \"frozen strawberries\" becomes \"strawberry\") are moved into the note; pass note to set the note yourself. Foods that don't exist yet are created; set their store section with set_food_store_section.",
       inputSchema: {
         slug: z.string(),
         changes: z
@@ -1159,6 +1160,12 @@ export function registerTools(server: McpServer) {
                 .min(0)
                 .describe("0-based ingredient index, as in get_recipe's ingredients"),
               food: z.string().min(1).describe('Food name or id'),
+              note: z
+                .string()
+                .optional()
+                .describe(
+                  'Replaces the ingredient\'s note, e.g. "frozen" or "whole, cold". Omit to keep the note plus any words the food change would drop.',
+                ),
             }),
           )
           .min(1),
@@ -1182,18 +1189,39 @@ export function registerTools(server: McpServer) {
         )
       }
       const next = [...current]
-      const changed: { index: number; from?: string; to: string }[] = []
+      const changed: {
+        index: number
+        from?: string
+        to: string
+        note?: string
+        movedToNote?: string
+      }[] = []
       const createdFoods: string[] = []
       for (const c of changes) {
         const { food, created } = await findOrCreateFood(c.food.trim())
         if (created) createdFoods.push(food.name)
         const ing = next[c.index]
+        let note: string = ing.note ?? ''
+        let movedToNote: string | undefined
+        if (c.note !== undefined) {
+          note = c.note.trim()
+        } else {
+          movedToNote = wordsLostWithFood(ing.food?.name, food, note) || undefined
+          if (movedToNote) note = note.trim() ? `${movedToNote}, ${note.trim()}` : movedToNote
+        }
         next[c.index] = {
           ...ing,
           food: { id: food.id, name: food.name },
+          note,
           display: '',
         }
-        changed.push({ index: c.index, from: ing.food?.name, to: food.name })
+        changed.push({
+          index: c.index,
+          from: ing.food?.name,
+          to: food.name,
+          note: note || undefined,
+          movedToNote,
+        })
       }
       const saved = await mealie<any>('PATCH', `/recipes/${encodeURIComponent(slug)}`, {
         body: { recipeIngredient: next },

@@ -1,10 +1,10 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '3.33.0:3',
+  version: '3.33.0:4',
   releaseNotes: {
     en_US:
-      'AI connector: "crushed tomatoes" and similar canned products no longer link to the fresh food; new set_ingredient_food tool links an ingredient to a food directly.',
+      'AI connector: set_ingredient_food no longer drops words like "frozen" or "whole" from an ingredient; they move into its note, and a note can be set directly.',
   },
   migrations: {
     up: async ({ effects }) => {},
