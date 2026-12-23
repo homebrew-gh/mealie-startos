@@ -243,3 +243,38 @@ test('groupCookNotes classifies reviewed vs pending notes and honors onlyPending
   assert.equal(pendingOnly.length, 1)
   assert.equal(pendingOnly[0].recipeId, 'r-pasta')
 })
+
+test('mergeUpdatedIngredients re-parses a resent line whose ingredient no longer says it', () => {
+  const banana = {
+    referenceId: 'ref-1',
+    quantity: 2,
+    food: { id: 'f1', name: 'banana' },
+    note: '',
+    display: '2 bananas',
+    originalText: '2 bananas, fresh or frozen',
+  }
+  const merge = (ing, line) => mergeUpdatedIngredients([ing], [line], [undefined], () => 'new')[0]
+
+  // The parse lost "fresh or frozen": parse again, keeping the step link.
+  const lost = merge(banana, '2 bananas, fresh or frozen')
+  assert.equal(lost.food, undefined)
+  assert.equal(lost.note, '2 bananas, fresh or frozen')
+  assert.equal(lost.referenceId, 'ref-1')
+
+  // The amount was edited since.
+  const edited = { ...banana, quantity: 3, note: 'fresh or frozen', display: '3 bananas fresh or frozen' }
+  assert.equal(merge(edited, '2 bananas, fresh or frozen').food, undefined)
+
+  // Same meaning in Mealie's wording: keep the parsed fields and food link.
+  const flour = {
+    referenceId: 'ref-2',
+    quantity: 1.5,
+    unit: { id: 'u1', name: 'cup' },
+    food: { id: 'f2', name: 'flour' },
+    note: 'sifted',
+    display: '1 ¹/₂ cups flour sifted',
+  }
+  for (const line of ['1 1/2 cups flour, sifted', '1½ cups of flour, sifted', '1.5 cups flour, sifted']) {
+    assert.equal(merge({ ...flour, originalText: line }, line).food?.id, 'f2', line)
+  }
+})

@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import * as z from 'zod/v4'
+import { ingredientHoldsLine } from './foodMatch.js'
 
 export const instructionEntry = z.object({
   text: z
@@ -52,11 +53,39 @@ export function ensureIngredientReferenceIds(
   )
 }
 
+/** The amount a line starts with ("1 1/2 cups", "½ tsp", "1.5 lb"), if it has one. */
+function leadingQuantity(line: string): number | undefined {
+  // NFKC turns "½" into "1⁄2"; the space keeps "1½" from becoming "11/2".
+  const text = line
+    .trim()
+    .replace(/[¼-¾⅐-⅞]/g, (c) => ` ${c.normalize('NFKC')}`)
+    .replace(/⁄/g, '/')
+    .trim()
+  const m = text.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)|^(\d+(?:\.\d+)?)/)
+  if (!m) return undefined
+  if (m[4]) return Number(m[4])
+  return Number(m[1] ?? 0) + Number(m[2]) / Number(m[3])
+}
+
+/** Whether a parsed ingredient still says what this line, its original text, says. */
+function stillSays(ing: any, line: string): boolean {
+  if (!ingredientHoldsLine(line, ing)) return false
+  // Unparsed lines keep their amount in the text.
+  if (!ing?.food?.id) return true
+  const quantity = leadingQuantity(line)
+  return quantity === undefined || Math.abs(quantity - (ing.quantity ?? 0)) < 0.01
+}
+
 /**
  * Builds the updated `recipeIngredient` array for `update_recipe`, preserving
  * `referenceId` and existing parsed fields (food, unit, quantity, note) for lines
  * whose text did not change. New or edited lines get a fresh `referenceId` and are
  * left unlinked so `parseRecipe` parses only them.
+ *
+ * A line can also match an ingredient's `originalText` while the ingredient now
+ * says something else (the parse lost a word, or it was edited since). Sending
+ * that line again asks for its wording back, so it is parsed again, keeping its
+ * `referenceId` so steps stay linked.
  */
 export function mergeUpdatedIngredients(
   existing: any[],
@@ -64,34 +93,30 @@ export function mergeUpdatedIngredients(
   titles: (string | undefined)[],
   makeId: () => string = randomUUID,
 ): any[] {
-  const pool = existing.map((ing, i) => ({
+  const pool = existing.map((ing) => ({
     ing,
-    index: i,
-    keys: new Set(
-      [ing?.display, ing?.originalText, ing?.note]
-        .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
-        .map(norm),
-    ),
+    current: norm(ing?.display || ing?.note || ''),
+    original: norm(ing?.originalText || ''),
     used: false,
   }))
 
   return lines.map((line, i) => {
     const key = norm(line)
-    const match = pool.find((p) => !p.used && key && p.keys.has(key))
-    if (match) {
-      match.used = true
-      return {
-        ...match.ing,
-        referenceId: match.ing.referenceId || makeId(),
-        title: titles[i] ?? '',
-      }
+    const free = pool.filter((p) => key && !p.used)
+    const same = free.find((p) => p.current === key)
+    const match = same ?? free.find((p) => p.original === key)
+    if (match) match.used = true
+    const referenceId = match?.ing.referenceId || makeId()
+    const title = titles[i] ?? ''
+    if (match && (same || stillSays(match.ing, line))) {
+      return { ...match.ing, referenceId, title }
     }
     return {
-      referenceId: makeId(),
+      referenceId,
       note: line,
       originalText: line,
       display: line,
-      title: titles[i] ?? '',
+      title,
     }
   })
 }
