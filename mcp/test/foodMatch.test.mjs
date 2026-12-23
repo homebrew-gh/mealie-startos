@@ -4,8 +4,10 @@ import {
   extractCoreFood,
   findDuplicateFoodGroups,
   findFoodInList,
+  ingredientHoldsLine,
   isGoodFoodMatch,
   normalizeFoodKey,
+  noteWithAlternatives,
   ownFoodTextForLine,
   stripTrailingPrep,
   wordsLostWithFood,
@@ -160,4 +162,61 @@ test('wordsLostWithFood keeps words the new food name drops', () => {
   assert.equal(wordsLostWithFood('tomato', { name: 'crushed tomatoes' }), '')
   assert.equal(wordsLostWithFood('frozen strawberries', strawberry, 'frozen, thawed'), '')
   assert.equal(wordsLostWithFood('Strawberries', strawberry), '')
+})
+
+test('noteWithAlternatives puts back an alternative the parser moved to substitutions', () => {
+  const banana = { id: 'b', name: 'banana', pluralName: 'bananas' }
+  const stock = { id: 's', name: 'chicken stock' }
+  const cup = { name: 'cup' }
+  const cases = [
+    ['2 bananas, fresh or frozen', { food: banana }, 'fresh or frozen'],
+    ['2 bananas (fresh or frozen)', { food: banana }, 'fresh or frozen'],
+    ['2 bananas, fresh or frozen', { food: banana, note: 'fresh' }, 'fresh or frozen'],
+    ['2 bananas, sliced, fresh or frozen', { food: banana, note: 'sliced' }, 'sliced, fresh or frozen'],
+    ['2 fresh or frozen bananas, sliced', { food: banana, note: 'sliced' }, 'fresh or frozen, sliced'],
+    ['1 cup chicken stock (or broth)', { food: stock, unit: cup }, 'or broth'],
+    ['1 cup chicken stock or broth', { food: stock, unit: cup }, 'or broth'],
+    // Nothing lost: the note is left alone.
+    ['2 bananas, fresh or frozen', { food: banana, note: 'fresh or frozen' }, 'fresh or frozen'],
+    ['2 bananas, fresh/frozen', { food: banana, note: 'fresh/frozen' }, 'fresh/frozen'],
+    ['1 or 2 bananas', { food: banana }, ''],
+    ['one or two bananas', { food: banana }, ''],
+    ['2 cups or 1 lb bananas', { food: banana, unit: cup }, ''],
+    // Not an alternative: corrected typos aren't repeated.
+    ['2 bananna', { food: banana }, ''],
+  ]
+  for (const [line, parsed, want] of cases) {
+    assert.equal(noteWithAlternatives(line, parsed), want, line)
+  }
+  assert.equal(
+    noteWithAlternatives('2 bananas, plantains work too', { food: banana }, true),
+    'plantains work too',
+  )
+})
+
+test('a restored alternative still validates against the parsed food', () => {
+  const stock = { id: 's', name: 'chicken stock' }
+  const banana = { id: 'b', name: 'banana' }
+  const cup = { name: 'cup' }
+  assert.equal(
+    ownFoodTextForLine('1 cup chicken stock or broth', stock, 'or broth', cup),
+    undefined,
+  )
+  assert.equal(
+    ownFoodTextForLine('2 fresh or frozen bananas', banana, 'fresh or frozen'),
+    undefined,
+  )
+  assert.equal(
+    ownFoodTextForLine('1 scallion or green onion', { name: 'green onion' }, 'scallion'),
+    undefined,
+  )
+})
+
+test('ingredientHoldsLine spots words the ingredient lost', () => {
+  const banana = { name: 'banana' }
+  assert.equal(ingredientHoldsLine('2 bananas, fresh or frozen', { food: banana }), false)
+  assert.equal(
+    ingredientHoldsLine('2 bananas, fresh or frozen', { food: banana, note: 'fresh or frozen' }),
+    true,
+  )
 })
