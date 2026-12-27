@@ -28,7 +28,8 @@ import { v3_31_0_1 } from './v3.31.0.1'
 
 export const versionGraph = VersionGraph.of({
   current,
-  other: [v3_33_0_4, 
+  other: [
+    v3_33_0_4,
     v3_33_0_3,
     v3_33_0_2,
     v3_33_0_1,
