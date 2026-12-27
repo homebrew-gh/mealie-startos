@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import * as z from 'zod/v4'
 import { mealie } from './mealie.js'
+import { EATEN_SUBJECT, parseEatenMessage, summarizeEaten } from './eaten.js'
 import {
   findOrCreateFood,
   findOrCreateLabel,
@@ -1526,6 +1527,88 @@ export function registerTools(server: McpServer) {
           reviewedAt: g.reviewedAt,
           notes: g.notes,
         })),
+      })
+    },
+  )
+
+  server.registerTool(
+    'list_eaten_meals',
+    {
+      title: 'List eaten meals',
+      description:
+        "List what was actually eaten, by day, as logged with the YesChef app's \"I ate this\" button: each dish with its meal, servings eaten, and nutrition for those servings (calories in kcal, sodium and cholesterol in mg, the rest in grams), plus the day's totals. " +
+        'Use this, not the meal plan or last-made dates, when the user asks what they ate, about their macros, or how eating lines up with workouts: planned or cooked does not mean eaten. ' +
+        "Only logged recipes are here, so snacks, eating out and unlogged meals are missing, and a day without entries means nothing was logged, not that nothing was eaten. `incomplete` names dishes with no value for a nutrient, which that total leaves out; offer to add the recipe's nutrition with update_recipe. Nutrition uses each recipe's current values, which are often estimates. When several people log meals, each person's day is separate.",
+      inputSchema: {
+        since: date
+          .optional()
+          .describe('First day, YYYY-MM-DD (default 7 days up to the last day)'),
+        until: date.optional().describe('Last day, YYYY-MM-DD (default today)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ since, until }) => {
+      const shift = (day: string, days: number) =>
+        new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000)
+          .toISOString()
+          .slice(0, 10)
+      // The phone can be a day ahead of the box's time zone, so without an end
+      // date nothing is cut off at the box's "today".
+      const last = until ?? shift(localDay(new Date()), 1)
+      const first = since ?? shift(until ?? localDay(new Date()), -6)
+      if (first > last) throw new Error('since must not be after until')
+
+      const events: any[] = []
+      for (let page = 1; ; page++) {
+        const r = await mealie('GET', '/recipes/timeline/events', {
+          query: {
+            page,
+            perPage: 100,
+            orderBy: 'timestamp',
+            orderDirection: 'asc',
+            // A day either side: the entry's message has the day it counts for.
+            queryFilter: `subject = "${EATEN_SUBJECT}" AND timestamp >= "${shift(first, -1)}" AND timestamp < "${shift(last, 2)}"`,
+          },
+        })
+        events.push(...(r.items ?? []))
+        if (page >= (r.totalPages ?? r.total_pages ?? 1)) break
+      }
+      const logged = events.flatMap((e) => {
+        const eaten = parseEatenMessage(e.eventMessage)
+        return eaten && eaten.date >= first && eaten.date <= last
+          ? [{ ...eaten, recipeId: String(e.recipeId), userId: String(e.userId) }]
+          : []
+      })
+
+      const people = new Map<string, string>()
+      if (logged.length) {
+        try {
+          const r = await mealie('GET', '/groups/members', { query: { perPage: -1 } })
+          for (const u of r.items ?? []) people.set(u.id, u.fullName || u.username)
+        } catch {
+          // Names are a nicety; ids still keep people apart.
+        }
+      }
+      const recipes = new Map<string, any>()
+      for (const id of new Set(logged.map((l) => l.recipeId))) {
+        recipes.set(id, await mealie('GET', `/recipes/${encodeURIComponent(id)}`))
+      }
+      return json({
+        since: first,
+        until: until ?? localDay(new Date()),
+        days: summarizeEaten(
+          logged.map((l) => {
+            const r = recipes.get(l.recipeId)
+            return {
+              date: l.date,
+              meal: l.meal,
+              person: people.get(l.userId) ?? l.userId,
+              recipe: { slug: r.slug, name: r.name },
+              servings: l.servings,
+              perServing: nutritionDetail(r),
+            }
+          }),
+        ),
       })
     },
   )

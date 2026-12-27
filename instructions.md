@@ -97,6 +97,10 @@ Assistants can set or replace a recipe's photo, from a link to an image or by up
 
 Assistants can add nutrition facts per serving to a recipe (calories, protein, carbs, fat, fiber, sugar, sodium and more), for example "add macros to this week's recipes". If the recipe has no label they estimate from the ingredients and say so. Adding nutrition also turns on the nutrition panel for that recipe in Mealie.
 
+### What you ate
+
+In the [YesChef](https://github.com/homebrew-gh/yeschef) app, tap **I ate this** on a planned meal and set how many servings you had. Assistants can then read what you ate each day with its calories and macros, for example "how much protein did I get this week, and was it enough for my workouts?" (workout data comes from whatever your assistant is connected to; Mealie doesn't store it). Totals cover only the meals you log and use each recipe's nutrition facts, so add those first. The entries are kept on each recipe's timeline in Mealie.
+
 ### A shopping list for your assistant
 
 An assistant can keep its own shopping list, for example "Weekly meals", without touching your other lists. It can empty that one list in a single step and refill it from every recipe on the meal plan for a date range.
