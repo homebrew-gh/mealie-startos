@@ -15,6 +15,7 @@ import {
   type FoodLike,
   findFoodInList,
   normalizeFoodKey,
+  noteWithAlternatives,
   ownFoodTextForLine,
   stripTrailingPrep,
 } from './foodMatch.js'
@@ -59,14 +60,21 @@ export async function parseLines(
   }
   return {
     parser: used,
-    lines: result.map((p: any, i: number) => ({
-      input: p.input ?? lines[i],
-      confidence: p.confidence?.average ?? undefined,
-      quantity: p.ingredient?.quantity ?? 0,
-      unit: p.ingredient?.unit ?? null,
-      food: p.ingredient?.food ?? null,
-      note: p.ingredient?.note ?? '',
-    })),
+    lines: result.map((p: any, i: number) => {
+      const input = p.input ?? lines[i]
+      return {
+        input,
+        confidence: p.confidence?.average ?? undefined,
+        quantity: p.ingredient?.quantity ?? 0,
+        unit: p.ingredient?.unit ?? null,
+        food: p.ingredient?.food ?? null,
+        note: noteWithAlternatives(
+          input,
+          p.ingredient ?? {},
+          Boolean(p.ingredient?.substitutions?.length),
+        ),
+      }
+    }),
   }
 }
 

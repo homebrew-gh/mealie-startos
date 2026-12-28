@@ -1,10 +1,10 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '3.33.0:4',
+  version: '3.33.0:5',
   releaseNotes: {
     en_US:
-      'AI connector: set_ingredient_food no longer drops words like "frozen" or "whole" from an ingredient; they move into its note, and a note can be set directly.',
+      'AI connector: alternatives such as "fresh or frozen" stay in an ingredient\'s note, and update_recipe no longer skips an ingredient line you send again after the saved ingredient changed.',
   },
   migrations: {
     up: async ({ effects }) => {},
