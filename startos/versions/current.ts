@@ -1,10 +1,10 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '3.33.0:5',
+  version: '3.33.0:6',
   releaseNotes: {
     en_US:
-      'AI connector: alternatives such as "fresh or frozen" stay in an ingredient\'s note, and update_recipe no longer skips an ingredient line you send again after the saved ingredient changed.',
+      'AI connector: new list_eaten_meals tool, so an assistant can read the meals logged with "I ate this" in the YesChef app, with calories and macros for the servings eaten.',
   },
   migrations: {
     up: async ({ effects }) => {},
