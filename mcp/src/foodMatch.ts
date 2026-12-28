@@ -188,6 +188,8 @@ export function extractCoreFood(
     // Only strip the note when it isn't the entire line.
     const without = t.replace(normNote, ' ').trim()
     if (without.replace(/[,;\s]+/g, '')) t = without
+    // An alternative in the note can leave its "or" behind.
+    t = t.replace(/^([\s\d./]*)or\s+/, '$1').replace(/\s+or$/, '')
   }
   t = t.split(/[,;]/)[0]
   t = t.replace(/^[\s\d./\-–—¼½¾⅓⅔⅛⅜⅝⅞]+/, ' ').trim()
@@ -420,4 +422,111 @@ export function wordsLostWithFood(
     lost.push(missing.length === parts.length ? raw : missing.join('-'))
   }
   return lost.join(' ')
+}
+
+/** Words that carry no content of their own when checking what a line lost. */
+const FILLER_WORDS = new Set([
+  'a', 'an', 'the', 'of', 'and', 'or', 'to', 'plus',
+  'half', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
+  'nine', 'ten', 'eleven', 'twelve', 'dozen',
+])
+
+/** Content words of a text: lowercase, accents dropped, singular. */
+function lineWords(s: string | null | undefined): string[] {
+  return (
+    (s ?? '')
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .match(/\p{L}[\p{L}']*/gu) ?? []
+  ).map(singularWord)
+}
+
+/** Every word a structured ingredient can account for. */
+function ingredientWords(ing: {
+  food?: FoodLike | null
+  unit?: UnitLike | null
+  note?: string | null
+  display?: string | null
+}): Set<string> {
+  const { food, unit } = ing
+  return new Set(
+    [
+      food?.name,
+      food?.pluralName,
+      ...(food?.aliases ?? []).map((a) => a?.name),
+      unit?.name,
+      unit?.pluralName,
+      unit?.abbreviation,
+      ing.note,
+      ing.display,
+    ].flatMap(lineWords),
+  )
+}
+
+/** Whether every content word of a line is still somewhere in the ingredient. */
+export function ingredientHoldsLine(
+  line: string,
+  ing: Parameters<typeof ingredientWords>[0],
+): boolean {
+  const held = ingredientWords(ing)
+  return lineWords(line).every((w) => held.has(w) || FILLER_WORDS.has(w))
+}
+
+/**
+ * Mealie's parser moves an alternative ("fresh or frozen", "or broth") out of
+ * the note into the ingredient's `substitutions`, or drops it when it resolves
+ * to the ingredient's own food. Neither shows in the ingredient's text, so this
+ * puts the line's own wording back in the note.
+ *
+ * Only wording around an "or" is restored, unless `hasSubstitutions` says the
+ * parser did move something, so that typo fixes and the like aren't repeated.
+ */
+export function noteWithAlternatives(
+  input: string,
+  parsed: { food?: FoodLike | null; unit?: UnitLike | null; note?: string | null },
+  hasSubstitutions = false,
+): string {
+  let note = parsed.note?.trim() ?? ''
+  const held = ingredientWords(parsed)
+  for (const u of COMMON_UNITS) for (const w of lineWords(u)) held.add(w)
+  const isFiller = (w: string) => lineWords(w).every((x) => FILLER_WORDS.has(x))
+  const isOr = (w: string | undefined) => w?.toLowerCase() === 'or'
+
+  for (const segment of input.split(/[,;()[\]]/)) {
+    const tokens = [...segment.matchAll(/[\p{L}\p{M}\p{N}'’%]+/gu)]
+    const words = tokens.map((t) => t[0])
+    const missing = words.map(
+      (w) => !isFiller(w) && lineWords(w).some((x) => !held.has(x)),
+    )
+    for (let i = 0; i < words.length; i++) {
+      if (!missing[i]) continue
+      // Extend over missing words, bridging fillers between them.
+      let end = i
+      for (let j = i + 1; j < words.length; j++) {
+        if (missing[j]) end = j
+        else if (!isFiller(words[j])) break
+      }
+      const start = isOr(words[i - 1]) ? i - 1 : i
+      const nearOr =
+        words.slice(start, end + 1).some(isOr) || isOr(words[end + 1])
+      i = end
+      if (!nearOr && !hasSubstitutions) continue
+      const text = segment.slice(
+        tokens[start].index,
+        tokens[end].index + words[end].length,
+      )
+      const line = input.toLowerCase()
+      if (!note) note = text
+      else if (line.includes(`${note} ${text}`.toLowerCase())) note = `${note} ${text}`
+      else {
+        const noteAt = line.indexOf(note.toLowerCase())
+        note =
+          noteAt > line.indexOf(text.toLowerCase())
+            ? `${text}, ${note}`
+            : `${note}, ${text}`
+      }
+    }
+  }
+  return note
 }
