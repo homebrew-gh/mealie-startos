@@ -212,7 +212,7 @@ export const provider: OAuthServerProvider = {
       .status(200)
       .setHeader(
         'Content-Security-Policy',
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:",
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://127.0.0.1:* http://localhost:*",
       )
       .setHeader('X-Frame-Options', 'DENY')
       .type('html')
