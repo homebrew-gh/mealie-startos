@@ -33,6 +33,63 @@ export const instructionEntry = z.object({
 
 export type InstructionEntry = z.infer<typeof instructionEntry>
 
+export const ingredientEntry = z.union([
+  z.string(),
+  z.object({
+    section: z.string().describe('Subheading, e.g. "Marinade" or "For the sauce"'),
+    ingredients: z.array(z.string()),
+  }),
+])
+
+export type IngredientEntry = z.infer<typeof ingredientEntry>
+
+/**
+ * Ingredient lines in order, with the subheading (Mealie's `title`) each one
+ * starts. Blank lines are dropped so the flattened list matches what Mealie's
+ * importer stores (which ignores empty lines).
+ */
+export function flattenIngredients(entries: IngredientEntry[]) {
+  const lines: string[] = []
+  const titles: (string | undefined)[] = []
+  for (const e of entries) {
+    if (typeof e === 'string') {
+      if (!e.trim()) continue
+      lines.push(e)
+      titles.push(undefined)
+      continue
+    }
+    let sectionTitle = e.section.trim() || undefined
+    for (const line of e.ingredients) {
+      if (!line.trim()) continue
+      lines.push(line)
+      titles.push(sectionTitle)
+      sectionTitle = undefined
+    }
+  }
+  return { lines, titles }
+}
+
+/**
+ * Returns sorted unique step ingredient indexes that fall outside
+ * `0 .. ingredientCount - 1`, so callers can reject bad index math before
+ * creating or mutating a recipe.
+ */
+export function findOutOfRangeIngredientIndexes(
+  entries: Array<InstructionEntry | string>,
+  ingredientCount: number,
+): number[] {
+  const bad = new Set<number>()
+  for (const entry of entries) {
+    if (typeof entry === 'string') continue
+    for (const idx of entry.ingredients ?? []) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= ingredientCount) {
+        bad.add(idx)
+      }
+    }
+  }
+  return [...bad].sort((a, b) => a - b)
+}
+
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
 
 /** Plain text of a stored Mealie ingredient line. */

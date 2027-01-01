@@ -14,6 +14,7 @@ export type FoodLike = {
   aliases?: { name?: string | null }[] | null
   labelId?: string | null
   label?: { id?: string | null; name?: string | null } | null
+  householdsWithIngredientFood?: string[] | null
 }
 
 export type UnitLike = {
@@ -529,4 +530,150 @@ export function noteWithAlternatives(
     }
   }
   return note
+}
+
+/** Whether a Mealie food is marked "On Hand" for this household. */
+export function isFoodOnHand(
+  food: FoodLike | null | undefined,
+  householdSlug: string,
+): boolean {
+  if (!food || !householdSlug) return false
+  return (food.householdsWithIngredientFood ?? []).includes(householdSlug)
+}
+
+/**
+ * Adds or removes `householdSlug` in Mealie's `householdsWithIngredientFood`
+ * array without disturbing other households in the group.
+ */
+export function withHouseholdOnHand(
+  existing: string[] | null | undefined,
+  householdSlug: string,
+  onHand: boolean,
+): string[] {
+  const next = new Set(
+    (existing ?? []).filter((s): s is string => typeof s === 'string' && Boolean(s)),
+  )
+  if (onHand) next.add(householdSlug)
+  else next.delete(householdSlug)
+  return [...next]
+}
+
+export type StoreSectionAssignment = {
+  section: string
+  foods: string[]
+}
+
+/**
+ * Resolves requested `{section, foods}` store-section assignments against ONLY
+ * the foods actually linked on a recipe, so inline store-section assignment at
+ * recipe save time never creates orphan foods in Mealie's catalog.
+ */
+export function matchRecipeFoodsForSections(
+  recipeIngredients: any[],
+  assignments: StoreSectionAssignment[],
+) {
+  const recipeFoods: (FoodLike & { id: string })[] = []
+  const seenFoodIds = new Set<string>()
+  for (const ing of recipeIngredients ?? []) {
+    const f = ing?.food
+    if (!f?.id || seenFoodIds.has(f.id)) continue
+    seenFoodIds.add(f.id)
+    recipeFoods.push(f)
+  }
+
+  const matchedByFoodId = new Map<
+    string,
+    { foodId: string; foodName: string; requested: string; section: string }
+  >()
+  const unmatched: { requested: string; section: string }[] = []
+
+  for (const { section, foods } of assignments) {
+    const sec = section.trim()
+    if (!sec) continue
+    for (const rawName of foods) {
+      const requested = rawName.trim()
+      if (!requested) continue
+      const hit =
+        recipeFoods.find((f) => f.id === requested) ??
+        findFoodInList(requested, recipeFoods) ??
+        recipeFoods.find((f) => isGoodFoodMatch(requested, f))
+      if (hit) {
+        matchedByFoodId.set(hit.id, {
+          foodId: hit.id,
+          foodName: hit.name,
+          requested,
+          section: sec,
+        })
+      } else {
+        unmatched.push({ requested, section: sec })
+      }
+    }
+  }
+
+  return {
+    matched: [...matchedByFoodId.values()],
+    unmatched,
+  }
+}
+
+/**
+ * Filters a recipe's `recipeIngredient` array before passing `recipeIngredients`
+ * to Mealie's add-recipe-to-shopping-list endpoint.
+ *
+ * Mealie disables its own `skip_on_hand` check whenever `recipeIngredients` is
+ * explicitly provided, so this also excludes foods marked On Hand for the
+ * current household alongside any names/ids in `skipFoods`.
+ */
+export function filterRecipeIngredientsForShopping(
+  recipeIngredients: any[],
+  opts: { skipFoods?: string[]; householdSlug?: string },
+) {
+  const rawSkips = (opts.skipFoods ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const skipIdSet = new Set(rawSkips.map((s) => s.toLowerCase()))
+  const skipNormKeys = new Set(
+    rawSkips.map((s) => normalizeFoodKey(s)).filter(Boolean),
+  )
+
+  const kept: any[] = []
+  const skipped: {
+    text: string
+    food?: string
+    reason: 'onHand' | 'skipFoods'
+  }[] = []
+
+  for (const ing of recipeIngredients ?? []) {
+    const text = String(
+      ing?.display || ing?.originalText || ing?.note || ing?.food?.name || '',
+    ).trim()
+    const food: FoodLike | undefined = ing?.food ?? undefined
+
+    if (opts.householdSlug && food?.id && isFoodOnHand(food, opts.householdSlug)) {
+      skipped.push({ text, food: food.name, reason: 'onHand' })
+      continue
+    }
+
+    let matchedSkip = false
+    if (rawSkips.length) {
+      if (food?.id) {
+        matchedSkip =
+          skipIdSet.has(food.id.toLowerCase()) ||
+          rawSkips.some((s) => Boolean(findFoodInList(s, [food])))
+      } else if (text) {
+        const core = extractCoreFood(text, ing?.note, ing?.unit) ?? text
+        const coreKey = normalizeFoodKey(core)
+        matchedSkip = Boolean(coreKey && skipNormKeys.has(coreKey))
+      }
+    }
+
+    if (matchedSkip) {
+      skipped.push({ text, food: food?.name, reason: 'skipFoods' })
+      continue
+    }
+
+    kept.push(ing)
+  }
+
+  return { kept, skipped }
 }
