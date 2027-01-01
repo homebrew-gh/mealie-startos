@@ -5,6 +5,8 @@ import {
   RECIPE_UPDATE_SUBJECT,
   buildMealieInstructions,
   ensureIngredientReferenceIds,
+  findOutOfRangeIngredientIndexes,
+  flattenIngredients,
   formatInstructions,
   groupCookNotes,
   instructionEntry,
@@ -277,4 +279,71 @@ test('mergeUpdatedIngredients re-parses a resent line whose ingredient no longer
   for (const line of ['1 1/2 cups flour, sifted', '1½ cups of flour, sifted', '1.5 cups flour, sifted']) {
     assert.equal(merge({ ...flour, originalText: line }, line).food?.id, 'f2', line)
   }
+})
+
+test('flattenIngredients with a Sauce section preserves exact 0-based step refs', () => {
+  const { lines, titles } = flattenIngredients([
+    '8 oz lo mein noodles',
+    '1 tbsp neutral oil',
+    '3 cloves garlic, minced',
+    '1 tbsp fresh ginger, grated',
+    '2 carrots, julienned',
+    '4 cups green cabbage, shredded',
+    '1 red bell pepper, sliced',
+    '3 scallions, sliced',
+    {
+      section: 'Sauce',
+      ingredients: [
+        '3 tbsp soy sauce',
+        '1 tbsp oyster sauce',
+        '1 tsp brown sugar',
+        '1 tbsp toasted sesame oil',
+      ],
+    },
+  ])
+  assert.equal(lines.length, 12)
+  assert.equal(titles[8], 'Sauce')
+  assert.equal(titles[9], undefined)
+
+  const saved = lines.map((line, i) => ({
+    referenceId: `ref-${i}`,
+    note: line,
+    title: titles[i] ?? '',
+  }))
+  const { instructions, invalidIndexes } = buildMealieInstructions(
+    [
+      { text: 'Boil noodles and toss with sesame oil.', ingredients: [0, 11] },
+      { text: 'Whisk the sauce.', ingredients: [8, 9, 10] },
+    ],
+    saved,
+  )
+  assert.deepEqual(invalidIndexes, [])
+  const formatted = formatInstructions(instructions, saved)
+  assert.deepEqual(formatted[0].ingredients, [0, 11])
+  assert.deepEqual(formatted[1].ingredients, [8, 9, 10])
+})
+
+test('flattenIngredients skips blank lines and findOutOfRangeIngredientIndexes catches bad refs', () => {
+  const { lines, titles } = flattenIngredients([
+    '1 cup flour',
+    '   ',
+    { section: 'Topping', ingredients: ['', '2 tbsp sugar', '1 tsp cinnamon'] },
+  ])
+  assert.deepEqual(lines, ['1 cup flour', '2 tbsp sugar', '1 tsp cinnamon'])
+  assert.deepEqual(titles, [undefined, 'Topping', undefined])
+
+  assert.deepEqual(
+    findOutOfRangeIngredientIndexes(
+      [
+        { text: 'Step 1', ingredients: [0, 2] },
+        { text: 'Step 2', ingredients: [3, 5, 3] },
+      ],
+      lines.length,
+    ),
+    [3, 5],
+  )
+  assert.deepEqual(
+    findOutOfRangeIngredientIndexes([{ text: 'Step 1', ingredients: [0, 1, 2] }], lines.length),
+    [],
+  )
 })

@@ -2,14 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   extractCoreFood,
+  filterRecipeIngredientsForShopping,
   findDuplicateFoodGroups,
   findFoodInList,
   ingredientHoldsLine,
+  isFoodOnHand,
   isGoodFoodMatch,
+  matchRecipeFoodsForSections,
   normalizeFoodKey,
   noteWithAlternatives,
   ownFoodTextForLine,
   stripTrailingPrep,
+  withHouseholdOnHand,
   wordsLostWithFood,
 } from '../dist/foodMatch.js'
 
@@ -219,4 +223,62 @@ test('ingredientHoldsLine spots words the ingredient lost', () => {
     ingredientHoldsLine('2 bananas, fresh or frozen', { food: banana, note: 'fresh or frozen' }),
     true,
   )
+})
+
+test('matchRecipeFoodsForSections matches only linked recipe foods without creating orphans', () => {
+  const recipeIngredients = [
+    { food: { id: 'f1', name: 'lo mein noodle' } },
+    { food: { id: 'f2', name: 'green cabbage' } },
+    { food: { id: 'f3', name: 'butter' } },
+    { note: 'unlinked splash' },
+  ]
+  const res = matchRecipeFoodsForSections(recipeIngredients, [
+    { section: 'Produce', foods: ['green cabbage'] },
+    { section: 'International', foods: ['lo mein noodles', 'nonexistent spice'] },
+    { section: 'Dairy', foods: ['unsalted butter'] },
+  ])
+  assert.deepEqual(
+    res.matched.map((m) => [m.foodId, m.section]),
+    [
+      ['f2', 'Produce'],
+      ['f1', 'International'],
+      ['f3', 'Dairy'],
+    ],
+  )
+  assert.deepEqual(res.unmatched, [
+    { requested: 'nonexistent spice', section: 'International' },
+  ])
+})
+
+test('withHouseholdOnHand and isFoodOnHand manage Mealie household slugs cleanly', () => {
+  assert.deepEqual(withHouseholdOnHand(['other'], 'family', true), ['other', 'family'])
+  assert.deepEqual(withHouseholdOnHand(['family', 'other'], 'family', true), ['family', 'other'])
+  assert.deepEqual(withHouseholdOnHand(['family', 'other'], 'family', false), ['other'])
+  assert.equal(isFoodOnHand({ name: 'water', householdsWithIngredientFood: ['family'] }, 'family'), true)
+  assert.equal(isFoodOnHand({ name: 'water', householdsWithIngredientFood: ['other'] }, 'family'), false)
+})
+
+test('filterRecipeIngredientsForShopping skips skipFoods and household onHand foods safely', () => {
+  const ingredients = [
+    { display: '1¼ cups water', food: { id: 'f-water', name: 'water', householdsWithIngredientFood: [] } },
+    { display: '1 tsp kosher salt', food: { id: 'f-salt', name: 'kosher salt', householdsWithIngredientFood: ['family'] } },
+    { display: '1 cup coconut water', food: { id: 'f-coco', name: 'coconut water', householdsWithIngredientFood: [] } },
+    { display: '2 scallions', food: { id: 'f-sc', name: 'green onion', aliases: [{ name: 'scallions' }], householdsWithIngredientFood: [] } },
+    { display: '1/2 cup warm water', note: '1/2 cup warm water' },
+    { display: '1 lb chicken thighs', food: { id: 'f-ch', name: 'chicken thighs', householdsWithIngredientFood: [] } },
+  ]
+  const { kept, skipped } = filterRecipeIngredientsForShopping(ingredients, {
+    skipFoods: ['water', 'scallion'],
+    householdSlug: 'family',
+  })
+  assert.deepEqual(
+    kept.map((i) => i.food?.name),
+    ['coconut water', 'chicken thighs'],
+  )
+  assert.deepEqual(skipped, [
+    { text: '1¼ cups water', food: 'water', reason: 'skipFoods' },
+    { text: '1 tsp kosher salt', food: 'kosher salt', reason: 'onHand' },
+    { text: '2 scallions', food: 'green onion', reason: 'skipFoods' },
+    { text: '1/2 cup warm water', food: undefined, reason: 'skipFoods' },
+  ])
 })

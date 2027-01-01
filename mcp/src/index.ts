@@ -41,7 +41,7 @@ const SERVER_INSTRUCTIONS = [
   'Mealie recipe box, meal planner, and shopping list paired with the YesChef Android app.',
   ORGANIZING_SCHEME,
   MEAL_GUIDANCE,
-  'After importing or creating a recipe, check unlabeledFoods and gaps: assign missing store sections with set_food_store_section, wire step summaries and 0-based ingredient indexes (ONLY ingredients actually prepped or added in each step; leave passive steps like preheat, simmer, bake, rest, and serve empty []), split phased or nested timings (e.g. bake uncovered then tent with foil) into separate sequential steps so each step has one clear timer, and when applying cooking-note feedback pass changeSummary on update_recipe (or call log_recipe_change) so those notes are marked reviewed.',
+  'When creating or updating a recipe, pass storeSections for any new foods so it lands shelf-sorted in one call; afterwards check unlabeledFoods and gaps and batch any remaining store sections with set_food_store_section. Wire step summaries and 0-based ingredient indexes (ONLY ingredients actually prepped or added in each step; leave passive steps like preheat, simmer, bake, rest, and serve empty []), split phased or nested timings (e.g. bake uncovered then tent with foil) into separate sequential steps so each step has one clear timer, mark permanent pantry staples like water as On Hand with set_food_on_hand (or pass skipFoods when adding recipes to a shopping list), and when applying cooking-note feedback pass changeSummary on update_recipe (or call log_recipe_change) so those notes are marked reviewed.',
 ].join(' ')
 
 // Stateless Streamable HTTP: a fresh server and transport per request.

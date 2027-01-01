@@ -13,19 +13,27 @@ import {
 } from './ingredients.js'
 import { splitLines } from './split.js'
 import {
+  type StoreSectionAssignment,
   extractCoreFood,
+  filterRecipeIngredientsForShopping,
   findDuplicateFoodGroups,
   findFoodInList,
+  isFoodOnHand,
   isGoodFoodMatch,
+  matchRecipeFoodsForSections,
   normalizeFoodKey,
+  withHouseholdOnHand,
   wordsLostWithFood,
 } from './foodMatch.js'
 import {
   RECIPE_UPDATE_SUBJECT,
   buildMealieInstructions,
   ensureIngredientReferenceIds,
+  findOutOfRangeIngredientIndexes,
+  flattenIngredients,
   formatInstructions,
   groupCookNotes,
+  ingredientEntry,
   instructionEntry,
   mergeUpdatedIngredients,
   parseServingsNumber,
@@ -146,32 +154,89 @@ const INSTRUCTIONS_HELP =
   'State step durations clearly in the text (e.g. "Simmer for 20 minutes") so timers and meal timelines pick them up. ' +
   'Split phased or nested timings into separate sequential steps whenever an action changes mid-cook (foil on/off, flipping, changing oven temp, adding toppings partway): e.g. instead of "Bake 40-48 min, covering with foil for at least 15 min", write Step 1 "Bake uncovered for 25-30 minutes until lightly golden" and Step 2 "Loosely tent with foil and continue baking for 15-18 minutes until set". One clear timing phase per step prevents confusing overlapping timers and keeps meal timelines accurate.'
 
-const ingredientEntry = z.union([
-  z.string(),
-  z.object({
-    section: z.string().describe('Subheading, e.g. "Marinade" or "For the sauce"'),
-    ingredients: z.array(z.string()),
-  }),
-])
+const storeSectionAssignmentSchema = z.object({
+  section: z.string().describe('Store section name, e.g. "Produce"'),
+  foods: z
+    .array(z.string())
+    .min(1)
+    .describe('Food names (or ids) to put in this section'),
+})
 
-type IngredientEntry = z.infer<typeof ingredientEntry>
+const recipeStoreSectionsArg = z
+  .array(storeSectionAssignmentSchema)
+  .optional()
+  .describe(
+    'Optional store sections to assign to foods linked on this recipe right after parsing (e.g. [{"section": "Produce", "foods": ["green cabbage"]}, {"section": "International", "foods": ["lo mein noodles"]}]). Lets a new recipe land shelf-sorted in one call without extra set_food_store_section calls. Only matches foods linked on the recipe and never creates orphan foods.',
+  )
 
-/** Ingredient lines in order, with the subheading (Mealie's `title`) each one starts. */
-function flattenIngredients(entries: IngredientEntry[]) {
-  const lines: string[] = []
-  const titles: (string | undefined)[] = []
-  for (const e of entries) {
-    if (typeof e === 'string') {
-      lines.push(e)
-      titles.push(undefined)
-      continue
+const skipFoodsArg = z
+  .array(z.string())
+  .optional()
+  .describe(
+    'Food names or ids to exclude from the shopping list for this call (e.g. ["water", "olive oil"]). Foods marked On Hand via set_food_on_hand or update_food are always skipped automatically.',
+  )
+
+/** The current Mealie user's household slug (used for Mealie's On Hand food flag). */
+async function currentHouseholdSlug(): Promise<string> {
+  const h = await mealie<{ slug?: string }>('GET', '/households/self')
+  if (!h?.slug) throw new Error('Could not determine current Mealie household')
+  return h.slug
+}
+
+/**
+ * Assigns requested store sections to foods actually linked on `recipe` (never
+ * creating orphan foods), then returns the refreshed recipe if any food changed.
+ */
+async function applyRecipeStoreSections(
+  recipe: any,
+  assignments: StoreSectionAssignment[] | undefined,
+) {
+  if (!assignments?.length) return { recipe, storeSections: undefined }
+  const { matched, unmatched } = matchRecipeFoodsForSections(
+    recipe?.recipeIngredient ?? [],
+    assignments,
+  )
+  const labelCache = new Map<string, { id: string; name: string; created: boolean }>()
+  const assigned: {
+    requested: string
+    id: string
+    name: string
+    section: string
+    sectionCreated: boolean
+  }[] = []
+  for (const m of matched) {
+    const key = m.section.trim().toLowerCase()
+    let cached = labelCache.get(key)
+    if (!cached) {
+      const { label, created } = await findOrCreateLabel(m.section)
+      cached = { id: String(label.id), name: label.name, created }
+      labelCache.set(key, cached)
     }
-    e.ingredients.forEach((line, k) => {
-      lines.push(line)
-      titles.push(k === 0 ? e.section.trim() || undefined : undefined)
+    const fullFood = await mealie<any>(
+      'GET',
+      `/foods/${encodeURIComponent(m.foodId)}`,
+    )
+    await mealie('PUT', `/foods/${encodeURIComponent(m.foodId)}`, {
+      body: { ...fullFood, labelId: cached.id },
+    })
+    assigned.push({
+      requested: m.requested,
+      id: m.foodId,
+      name: fullFood.name ?? m.foodName,
+      section: cached.name,
+      sectionCreated: cached.created,
     })
   }
-  return { lines, titles }
+  const freshRecipe = assigned.length
+    ? await mealie('GET', `/recipes/${encodeURIComponent(recipe.slug)}`)
+    : recipe
+  return {
+    recipe: freshRecipe,
+    storeSections: {
+      assigned,
+      unmatched: unmatched.length ? unmatched : undefined,
+    },
+  }
 }
 
 /** The time fields of a PATCH body, from ISO 8601 durations. */
@@ -579,10 +644,21 @@ export function registerTools(server: McpServer) {
             'Save even if a recipe with exactly this name exists (default false: the call fails and names the existing recipe, so a retry never makes a "(1)" copy)',
           ),
         sourceUrl: z.url().optional(),
+        storeSections: recipeStoreSectionsArg,
         parseIngredients: parseArg,
       },
     },
     async (a) => {
+      const { lines, titles } = flattenIngredients(a.ingredients)
+      const outOfRange = findOutOfRangeIngredientIndexes(
+        a.instructions,
+        lines.length,
+      )
+      if (outOfRange.length) {
+        throw new Error(
+          `Step ingredient index(es) out of range: ${outOfRange.join(', ')} (flattened ingredients list has ${lines.length} item${lines.length === 1 ? '' : 's'}, valid indexes 0..${lines.length - 1}). Do not count section headers.`,
+        )
+      }
       if (!a.allowDuplicateName) {
         const found = await mealie('GET', '/recipes', {
           query: { search: a.name, perPage: 20 },
@@ -596,7 +672,6 @@ export function registerTools(server: McpServer) {
           )
         }
       }
-      const { lines, titles } = flattenIngredients(a.ingredients)
       const schemaOrg = {
         '@context': 'https://schema.org',
         '@type': 'Recipe',
@@ -710,7 +785,18 @@ export function registerTools(server: McpServer) {
       const createdOrganizers = await step('Setting categories, tags and tools', () =>
         setOrganizers(slug, a.categories, a.tags, a.tools),
       )
-      const { recipe, parsing } = await parseAfterSave(slug, a.parseIngredients)
+      const parsedRes = await parseAfterSave(slug, a.parseIngredients)
+      let finalRecipe = parsedRes.recipe
+      let storeSectionsResult: unknown
+      if (a.storeSections?.length) {
+        const applied = await step('Assigning store sections', () =>
+          applyRecipeStoreSections(finalRecipe, a.storeSections),
+        )
+        if (applied) {
+          finalRecipe = applied.recipe
+          storeSectionsResult = applied.storeSections
+        }
+      }
       return json({
         slug,
         warnings: warnings.length
@@ -720,8 +806,9 @@ export function registerTools(server: McpServer) {
             ]
           : undefined,
         createdOrganizers,
-        parsing,
-        recipe: await recipeWithLinks(recipe),
+        parsing: parsedRes.parsing,
+        storeSections: storeSectionsResult,
+        recipe: await recipeWithLinks(finalRecipe),
       })
     },
   )
@@ -773,6 +860,7 @@ export function registerTools(server: McpServer) {
           .describe(
             'Optional concise note of what changed and why (e.g. "Increased bake time 25 -> 35 min per cook notes"). Saved to the recipe timeline as "Recipe updated", which also marks earlier cooking notes for this recipe as reviewed.',
           ),
+        storeSections: recipeStoreSectionsArg,
         parseIngredients: parseArg,
       },
     },
@@ -793,6 +881,7 @@ export function registerTools(server: McpServer) {
       rating,
       nutrition,
       changeSummary,
+      storeSections,
       parseIngredients,
     }) => {
       const patch: Record<string, unknown> = {}
@@ -825,6 +914,15 @@ export function registerTools(server: McpServer) {
       }
       if (instructions) {
         let targetIngredients = nextIngredients ?? (existing?.recipeIngredient ?? [])
+        const outOfRange = findOutOfRangeIngredientIndexes(
+          instructions,
+          targetIngredients.length,
+        )
+        if (outOfRange.length) {
+          throw new Error(
+            `Step ingredient index(es) out of range: ${outOfRange.join(', ')} (recipe has ${targetIngredients.length} ingredient${targetIngredients.length === 1 ? '' : 's'}, valid indexes 0..${targetIngredients.length - 1}). Do not count section headers.`,
+          )
+        }
         const withIds = ensureIngredientReferenceIds(targetIngredients)
         if (!nextIngredients && withIds.some((ing, i) => ing !== targetIngredients[i])) {
           patch.recipeIngredient = withIds
@@ -874,6 +972,21 @@ export function registerTools(server: McpServer) {
         finalRecipe = res.recipe
         parsing = res.parsing
       }
+      let storeSectionsResult: unknown
+      if (storeSections?.length) {
+        try {
+          const applied = await applyRecipeStoreSections(
+            finalRecipe,
+            storeSections,
+          )
+          finalRecipe = applied.recipe
+          storeSectionsResult = applied.storeSections
+        } catch (err) {
+          warnings.push(
+            `Assigning store sections: ${(err as Error).message ?? err}`,
+          )
+        }
+      }
       let changeLogged: boolean | undefined
       if (changeSummary?.trim() && finalRecipe?.id) {
         try {
@@ -898,6 +1011,7 @@ export function registerTools(server: McpServer) {
         createdOrganizers,
         changeLogged,
         parsing,
+        storeSections: storeSectionsResult,
         recipe: await recipeWithLinks(finalRecipe),
       })
     },
@@ -1630,38 +1744,118 @@ export function registerTools(server: McpServer) {
   server.registerTool(
     'set_food_store_section',
     {
-      title: "Set a food's store section",
+      title: "Set foods' store sections",
       description:
-        'Set which store section (aisle) a food belongs to, e.g. "chicken thighs" -> "Meat". The section is created if it does not exist, and so is the food. Every future shopping list item linked to this food is sorted into that section. For each food it reports whether it matched an existing food or created a new one (check created ones for accidental duplicates with list_foods) and its previous section.',
+        'Set which store section (aisle) one or more foods belong to, e.g. "chicken thighs" -> "Meat". Pass foods + section for one aisle, or sections ([{section, foods}, ...]) to assign multiple aisles in one call. Missing sections and foods are created. Every future shopping list item linked to a food is sorted into its section. For each food it reports whether it matched an existing food or created a new one (check created ones for accidental duplicates with list_foods) and its previous section.',
       inputSchema: {
         foods: z
           .array(z.string())
           .min(1)
-          .describe('Food names (or ids) to put in this section'),
-        section: z.string().describe('Store section name, e.g. "Produce"'),
+          .optional()
+          .describe('Food names (or ids) to put in section'),
+        section: z
+          .string()
+          .optional()
+          .describe('Store section name, e.g. "Produce"'),
+        sections: z
+          .array(storeSectionAssignmentSchema)
+          .min(1)
+          .optional()
+          .describe(
+            'Batch multiple aisles in one call instead of foods + section, e.g. [{"section": "Produce", "foods": ["green cabbage"]}, {"section": "International", "foods": ["lo mein noodles"]}]',
+          ),
       },
     },
-    async ({ foods, section }) => {
-      const { label, created } = await findOrCreateLabel(section)
+    async ({ foods, section, sections }) => {
+      if (sections?.length) {
+        if (foods?.length || section) {
+          throw new Error(
+            'Give either sections or foods + section, not both.',
+          )
+        }
+      } else if (!foods?.length || !section?.trim()) {
+        throw new Error(
+          'Give foods and section, or sections to assign multiple aisles at once.',
+        )
+      }
+      const groups: StoreSectionAssignment[] = sections?.length
+        ? sections
+        : [{ section: section!, foods: foods! }]
       const labels = await listLabels()
+      const groupResults = []
+      for (const g of groups) {
+        const { label, created } = await findOrCreateLabel(g.section)
+        const results = []
+        for (const f of g.foods) {
+          const { food, created: foodCreated } = await findOrCreateFood(f)
+          const previousSection = sectionName(food, labels)
+          await mealie('PUT', `/foods/${food.id}`, {
+            body: { ...food, labelId: label.id },
+          })
+          results.push({
+            requested: f,
+            id: food.id,
+            name: food.name,
+            result: foodCreated ? 'created' : 'matched',
+            previousSection,
+          })
+        }
+        groupResults.push({
+          section: label.name,
+          sectionCreated: created,
+          foods: results,
+        })
+      }
+      return json(
+        sections?.length ? { sections: groupResults } : groupResults[0],
+      )
+    },
+  )
+
+  server.registerTool(
+    'set_food_on_hand',
+    {
+      title: 'Mark foods on hand (pantry staples)',
+      description:
+        'Mark one or more foods as On Hand (pantry staples like "water", "kosher salt", "black pepper") for this household in Mealie, or clear the flag. Mealie automatically skips On Hand foods whenever add_recipe_to_shopping_list or add_meal_plan_to_shopping_list runs. Missing foods are created; for each food it reports whether it matched an existing food or created a new one.',
+      inputSchema: {
+        foods: z
+          .array(z.string())
+          .min(1)
+          .describe('Food names (or ids), e.g. ["water", "kosher salt"]'),
+        onHand: z
+          .boolean()
+          .optional()
+          .describe(
+            'True (default) to mark as on hand / skip on shopping lists; false to clear',
+          ),
+      },
+    },
+    async ({ foods, onHand }) => {
+      const flag = onHand ?? true
+      const householdSlug = await currentHouseholdSlug()
       const results = []
       for (const f of foods) {
         const { food, created: foodCreated } = await findOrCreateFood(f)
-        const previousSection = sectionName(food, labels)
+        const previousOnHand = isFoodOnHand(food, householdSlug)
+        const nextHouseholds = withHouseholdOnHand(
+          food.householdsWithIngredientFood,
+          householdSlug,
+          flag,
+        )
         await mealie('PUT', `/foods/${food.id}`, {
-          body: { ...food, labelId: label.id },
+          body: { ...food, householdsWithIngredientFood: nextHouseholds },
         })
         results.push({
           requested: f,
           id: food.id,
           name: food.name,
           result: foodCreated ? 'created' : 'matched',
-          previousSection,
+          previousOnHand,
         })
       }
       return json({
-        section: label.name,
-        sectionCreated: created,
+        onHand: flag,
         foods: results,
       })
     },
@@ -1672,7 +1866,7 @@ export function registerTools(server: McpServer) {
     {
       title: 'Update food',
       description:
-        'Rename a Mealie food, set its pluralName, add or remove aliases (so future imports match synonyms like "scallions" -> "green onion"), or set its store section.',
+        'Rename a Mealie food, set its pluralName, add or remove aliases (so future imports match synonyms like "scallions" -> "green onion"), set its store section, or toggle Mealie\'s household On Hand flag (pantry staples skipped on shopping lists).',
       inputSchema: {
         foodId: z.string().describe('Food id, from list_foods or get_recipe'),
         name: z.string().optional().describe('New canonical food name'),
@@ -1689,16 +1883,40 @@ export function registerTools(server: McpServer) {
           .string()
           .optional()
           .describe('Store section name, e.g. "Produce" (created if missing)'),
+        onHand: z
+          .boolean()
+          .optional()
+          .describe(
+            'Mark as On Hand (pantry staple) for this household so shopping lists skip it automatically',
+          ),
       },
     },
-    async ({ foodId, name, pluralName, addAliases, removeAliases, section }) => {
-      const food = await mealie('GET', `/foods/${encodeURIComponent(foodId)}`)
+    async ({
+      foodId,
+      name,
+      pluralName,
+      addAliases,
+      removeAliases,
+      section,
+      onHand,
+    }) => {
+      const [food, householdSlug] = await Promise.all([
+        mealie('GET', `/foods/${encodeURIComponent(foodId)}`),
+        currentHouseholdSlug(),
+      ])
       const body: Record<string, unknown> = { ...food }
       if (name !== undefined) body.name = name.trim()
       if (pluralName !== undefined) body.pluralName = pluralName.trim()
       if (section !== undefined) {
         const { label } = await findOrCreateLabel(section)
         body.labelId = label.id
+      }
+      if (onHand !== undefined) {
+        body.householdsWithIngredientFood = withHouseholdOnHand(
+          food.householdsWithIngredientFood,
+          householdSlug,
+          onHand,
+        )
       }
       if (addAliases?.length || removeAliases?.length) {
         const drop = new Set(
@@ -1728,6 +1946,7 @@ export function registerTools(server: McpServer) {
         name: saved.name,
         pluralName: saved.pluralName || undefined,
         storeSection: sectionName(saved, labels),
+        onHand: isFoodOnHand(saved, householdSlug),
         aliases: (saved.aliases ?? []).map((a: any) => a?.name).filter(Boolean),
       })
     },
@@ -1773,7 +1992,7 @@ export function registerTools(server: McpServer) {
     {
       title: 'List foods',
       description:
-        "List Mealie's foods (the things ingredients and shopping items link to) with each one's id, store section, and aliases. Use search to find a food, unlabeledOnly to find foods missing a store section (aisle), or unusedOnly to find orphan foods nothing uses.",
+        "List Mealie's foods (the things ingredients and shopping items link to) with each one's id, store section, aliases, and whether it is marked On Hand for this household. Use search to find a food, unlabeledOnly to find foods missing a store section (aisle), onHandOnly to list pantry staples, or unusedOnly to find orphan foods nothing uses.",
       inputSchema: {
         search: z
           .string()
@@ -1783,6 +2002,12 @@ export function registerTools(server: McpServer) {
           .boolean()
           .optional()
           .describe('Only return foods with no store section (aisle) yet'),
+        onHandOnly: z
+          .boolean()
+          .optional()
+          .describe(
+            'Only return foods marked On Hand (pantry staples) for this household',
+          ),
         unusedOnly: z
           .boolean()
           .optional()
@@ -1806,10 +2031,18 @@ export function registerTools(server: McpServer) {
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ search, unlabeledOnly, unusedOnly, page, perPage, includeUsage }) => {
+    async ({
+      search,
+      unlabeledOnly,
+      onHandOnly,
+      unusedOnly,
+      page,
+      perPage,
+      includeUsage,
+    }) => {
       const wantUsage = Boolean(includeUsage || unusedOnly)
-      const clientFilter = Boolean(unlabeledOnly || unusedOnly)
-      const [r, labels] = await Promise.all([
+      const clientFilter = Boolean(unlabeledOnly || onHandOnly || unusedOnly)
+      const [r, labels, householdSlug] = await Promise.all([
         mealie('GET', '/foods', {
           query: {
             search,
@@ -1820,10 +2053,14 @@ export function registerTools(server: McpServer) {
           },
         }),
         listLabels(),
+        currentHouseholdSlug(),
       ])
       let candidates: any[] = r.items ?? []
       if (unlabeledOnly) {
         candidates = candidates.filter((f) => !sectionName(f, labels))
+      }
+      if (onHandOnly) {
+        candidates = candidates.filter((f) => isFoodOnHand(f, householdSlug))
       }
       const items = wantUsage ? await shoppingItems() : undefined
       const enriched = []
@@ -1839,6 +2076,7 @@ export function registerTools(server: McpServer) {
           pluralName: f.pluralName || undefined,
           aliases: aliases.length ? aliases : undefined,
           storeSection: sectionName(f, labels),
+          onHand: isFoodOnHand(f, householdSlug) ? true : undefined,
           recipeCount: usage?.recipeCount,
           shoppingItemCount: usage?.shoppingItemCount,
         })
@@ -2162,7 +2400,7 @@ export function registerTools(server: McpServer) {
     {
       title: "Add a recipe's ingredients to shopping list",
       description:
-        'Add all ingredients of a recipe to a shopping list. Mealie merges duplicates with items already on the list.',
+        'Add all ingredients of a recipe to a shopping list. Mealie merges duplicates with items already on the list and automatically skips foods marked On Hand (via set_food_on_hand or update_food). Pass skipFoods to omit additional foods (such as "water") for this call.',
       inputSchema: {
         listId: z.string(),
         recipeId: z
@@ -2173,19 +2411,40 @@ export function registerTools(server: McpServer) {
           .positive()
           .optional()
           .describe('Multiply quantities, e.g. 2 for a double batch'),
+        skipFoods: skipFoodsArg,
       },
     },
-    async ({ listId, recipeId, scale }) => {
+    async ({ listId, recipeId, scale, skipFoods }) => {
+      let bodyEntry: Record<string, unknown> = {
+        recipeId,
+        recipeIncrementQuantity: scale ?? 1,
+      }
+      let skippedIngredients:
+        | { text: string; food?: string; reason: 'onHand' | 'skipFoods' }[]
+        | undefined
+      if (skipFoods?.length) {
+        const [householdSlug, recipe] = await Promise.all([
+          currentHouseholdSlug(),
+          mealie<any>('GET', `/recipes/${encodeURIComponent(recipeId)}`),
+        ])
+        const { kept, skipped } = filterRecipeIngredientsForShopping(
+          recipe.recipeIngredient ?? [],
+          { skipFoods, householdSlug },
+        )
+        bodyEntry = { ...bodyEntry, recipeIngredients: kept }
+        if (skipped.length) skippedIngredients = skipped
+      }
       const l = await mealie(
         'POST',
         `/households/shopping/lists/${encodeURIComponent(listId)}/recipe`,
         {
-          body: [{ recipeId, recipeIncrementQuantity: scale ?? 1 }],
+          body: [bodyEntry],
         },
       )
       return json({
         id: l.id,
         name: l.name,
+        skippedIngredients,
         items: (l.listItems ?? [])
           .filter((i: any) => !i.checked)
           .map((i: any) => itemSummary(i)),
@@ -2198,14 +2457,15 @@ export function registerTools(server: McpServer) {
     {
       title: 'Add a meal plan to shopping list',
       description:
-        'Add the ingredients of every recipe planned between two dates (inclusive) to a shopping list, in one call. Mealie merges duplicates. Free-text meal plan entries without a recipe are skipped and listed. To rebuild a list for the week, run clear_shopping_list first.',
+        'Add the ingredients of every recipe planned between two dates (inclusive) to a shopping list, in one call. Mealie merges duplicates and automatically skips foods marked On Hand (via set_food_on_hand or update_food). Pass skipFoods to omit additional foods (such as "water") for this call. Free-text meal plan entries without a recipe are skipped and listed. To rebuild a list for the week, run clear_shopping_list first.',
       inputSchema: {
         listId: z.string(),
         startDate: date,
         endDate: date,
+        skipFoods: skipFoodsArg,
       },
     },
-    async ({ listId, startDate, endDate }) => {
+    async ({ listId, startDate, endDate, skipFoods }) => {
       const plan = await mealie('GET', '/households/mealplans', {
         query: {
           start_date: startDate,
@@ -2230,14 +2490,65 @@ export function registerTools(server: McpServer) {
           note: 'No planned recipes in that range.',
         })
       }
+      let requestBody: Record<string, unknown>[]
+      let skippedIngredients:
+        | {
+            recipe: string
+            text: string
+            food?: string
+            reason: 'onHand' | 'skipFoods'
+          }[]
+        | undefined
+      if (skipFoods?.length) {
+        const uniqueIds: string[] = [
+          ...new Set<string>(
+            withRecipe.map((e: any) => String(e.recipe?.id ?? e.recipeId)),
+          ),
+        ]
+        const [householdSlug, loadedRecipes] = await Promise.all([
+          currentHouseholdSlug(),
+          Promise.all(
+            uniqueIds.map((id) =>
+              mealie<any>('GET', `/recipes/${encodeURIComponent(id)}`),
+            ),
+          ),
+        ])
+        const byId = new Map<string, any>(
+          loadedRecipes.map((r) => [String(r.id), r]),
+        )
+        const allSkipped: {
+          recipe: string
+          text: string
+          food?: string
+          reason: 'onHand' | 'skipFoods'
+        }[] = []
+        requestBody = withRecipe.map((e: any) => {
+          const rid = String(e.recipe?.id ?? e.recipeId)
+          const r = byId.get(rid)
+          const { kept, skipped: s } = filterRecipeIngredientsForShopping(
+            r?.recipeIngredient ?? [],
+            { skipFoods, householdSlug },
+          )
+          const recipeName = r?.name ?? e.recipe?.name ?? rid
+          for (const item of s) allSkipped.push({ recipe: recipeName, ...item })
+          return {
+            recipeId: rid,
+            recipeIncrementQuantity: 1,
+            recipeIngredients: kept,
+          }
+        })
+        if (allSkipped.length) skippedIngredients = allSkipped
+      } else {
+        requestBody = withRecipe.map((e: any) => ({
+          recipeId: e.recipe?.id ?? e.recipeId,
+          recipeIncrementQuantity: 1,
+        }))
+      }
       const l = await mealie(
         'POST',
         `/households/shopping/lists/${encodeURIComponent(listId)}/recipe`,
         {
-          body: withRecipe.map((e: any) => ({
-            recipeId: e.recipe?.id ?? e.recipeId,
-            recipeIncrementQuantity: 1,
-          })),
+          body: requestBody,
         },
       )
       return json({
@@ -2247,6 +2558,7 @@ export function registerTools(server: McpServer) {
             `${e.date} ${e.entryType}: ${e.recipe?.name ?? e.recipeId}`,
         ),
         skipped,
+        skippedIngredients,
         items: (l.listItems ?? [])
           .filter((i: any) => !i.checked)
           .map((i: any) => itemSummary(i)),
